@@ -230,24 +230,12 @@
     bottom: 3px; right: 3px;
   }
 
-  .chart-wrap { overflow-x: auto; padding-bottom: 8px; }
-  .bar-chart {
-    display: flex;
-    align-items: flex-end;
-    gap: 8px;
-    height: 160px;
-    padding: 0 4px;
-    min-width: 600px;
-  }
-  .bar-group { display: flex; flex-direction: column; align-items: center; gap: 3px; flex: 1; }
-  .bar-group .bar-label { font-size: 10px; color: var(--muted); }
-  .bar-group .bars { display: flex; align-items: flex-end; gap: 2px; height: 140px; }
-  .bar { width: 14px; border-radius: 4px 4px 0 0; min-height: 2px; transition: height 0.4s; }
-  .bar.income { background: var(--income); }
-  .bar.expense { background: var(--expense); }
-  .chart-legend { display: flex; gap: 16px; justify-content: center; margin-top: 8px; font-size: 11px; }
-  .chart-legend span { display: flex; align-items: center; gap: 4px; }
-  .chart-legend .dot { width: 8px; height: 8px; border-radius: 50%; }
+  .pie-legend { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
+  .pie-legend .row { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+  .pie-legend .dot { width: 10px; height: 10px; border-radius: 3px; flex-shrink: 0; }
+  .pie-legend .name { flex: 1; }
+  .pie-legend .val { font-weight: 600; }
+  .pie-legend .pct { color: var(--muted); font-size: 11px; min-width: 44px; text-align: right; }
 
   .cat-list { display: flex; flex-wrap: wrap; gap: 8px; }
   .cat-chip {
@@ -382,14 +370,9 @@
 
 <div id="tab-chart" class="tab-content">
   <div class="card">
-    <h3>月別収支（直近12ヶ月）</h3>
-    <div class="chart-wrap">
-      <div class="bar-chart" id="barChart"></div>
-    </div>
-    <div class="chart-legend">
-      <span><span class="dot" style="background:var(--income)"></span>収入</span>
-      <span><span class="dot" style="background:var(--expense)"></span>支出</span>
-    </div>
+    <h3 id="pieTitle">カテゴリ別支出</h3>
+    <div id="pieArea" style="display:flex; flex-direction:column; align-items:center; gap:12px;"></div>
+    <div class="pie-legend" id="pieLegend"></div>
   </div>
   <div class="card">
     <h3>月別サマリー</h3>
@@ -524,9 +507,9 @@ async function init() {
   db = await openDB();
   await ensureDefaultCategories();
   await loadAll();
-  const now = new Date();
-  currentYear = now.getFullYear();
-  currentMonth = now.getMonth() + 1;
+  const now = nowJST();
+  currentYear = now.year;
+  currentMonth = now.month;
   render();
 
   if ('serviceWorker' in navigator) {
@@ -564,6 +547,19 @@ async function loadAll() {
 function fmt(n) { return '¥' + Math.abs(n).toLocaleString('ja-JP'); }
 function monthKey(y, m) { return `${y}-${String(m).padStart(2,'0')}`; }
 
+// 東京時間（JST）での現在日時を返す
+function nowJST() {
+  const p = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit'
+  }).formatToParts(new Date());
+  const get = t => parseInt(p.find(x => x.type === t).value);
+  return { year: get('year'), month: get('month'), day: get('day') };
+}
+function todayStrJST() {
+  const t = nowJST();
+  return `${t.year}-${String(t.month).padStart(2,'0')}-${String(t.day).padStart(2,'0')}`;
+}
+
 function getMonthTxs(y, m) {
   const key = monthKey(y, m);
   return allTransactions.filter(t => t.date.startsWith(key));
@@ -585,6 +581,7 @@ function render() {
   document.getElementById('monthLabel').textContent = `${currentYear}年${currentMonth}月`;
   renderHome();
   renderCalendar();
+  renderChart();
 }
 
 function changeMonth(delta) {
@@ -632,8 +629,8 @@ function renderCalendar() {
   const first = new Date(y, m-1, 1).getDay();
   const days = new Date(y, m, 0).getDate();
   const txs = getMonthTxs(y, m);
-  const today = new Date();
-  const isNow = y===today.getFullYear() && m===(today.getMonth()+1);
+  const today = nowJST();
+  const isNow = y===today.year && m===today.month;
 
   const dayMap = {};
   txs.forEach(t => {
@@ -647,7 +644,7 @@ function renderCalendar() {
   for (let i=0; i<first; i++) html += '<div class="cal-day empty"></div>';
   for (let d=1; d<=days; d++) {
     const dow = (first+d-1)%7;
-    const cls = [dow===0?'sun':dow===6?'sat':'', isNow&&d===today.getDate()?'today':'', dayMap[d]?'has-data':''].filter(Boolean).join(' ');
+    const cls = [dow===0?'sun':dow===6?'sat':'', isNow&&d===today.day?'today':'', dayMap[d]?'has-data':''].filter(Boolean).join(' ');
     const inc = dayMap[d]?.income ? `<div class="day-income">+${(dayMap[d].income/1000).toFixed(1)}k</div>`:'';
     const exp = dayMap[d]?.expense ? `<div class="day-expense">-${(dayMap[d].expense/1000).toFixed(1)}k</div>`:'';
     html += `<div class="cal-day ${cls}" onclick="showDayDetail(${d})"><div class="day-num">${d}</div>${inc}${exp}</div>`;
@@ -680,7 +677,61 @@ function showDayDetail(day) {
   document.getElementById('calDetail').scrollIntoView({behavior:'smooth', block:'nearest'});
 }
 
+const PIE_COLORS = ['#4f7cff','#ef4444','#f59e0b','#22c55e','#a855f7','#06b6d4','#ec4899','#84cc16','#f97316','#64748b'];
+
 async function renderChart() {
+  // ── 円グラフ（表示中の月のカテゴリ別支出） ──
+  document.getElementById('pieTitle').textContent = `${currentYear}年${currentMonth}月 カテゴリ別支出`;
+  const expTxs = getMonthTxs(currentYear, currentMonth).filter(t=>t.type==='expense');
+  const byCat = {};
+  expTxs.forEach(t => { byCat[t.categoryId] = (byCat[t.categoryId]||0) + t.amount; });
+  const total = Object.values(byCat).reduce((s,v)=>s+v, 0);
+  const pieArea = document.getElementById('pieArea');
+  const legend = document.getElementById('pieLegend');
+
+  if (!total) {
+    pieArea.innerHTML = '<div class="empty-state"><div class="icon">📊</div>この月の支出データがありません</div>';
+    legend.innerHTML = '';
+  } else {
+    const slices = Object.entries(byCat)
+      .map(([id, amount]) => ({ cat: findCat('expense', id), amount }))
+      .sort((a,b) => b.amount - a.amount);
+
+    // SVGドーナツを組み立て
+    const R = 80, CX = 100, CY = 100, IR = 44;
+    let angle = -Math.PI/2;
+    const paths = slices.map((s, i) => {
+      const frac = s.amount / total;
+      const a0 = angle, a1 = angle + frac * Math.PI * 2;
+      angle = a1;
+      const color = PIE_COLORS[i % PIE_COLORS.length];
+      if (frac >= 0.9999) {
+        return `<circle cx="${CX}" cy="${CY}" r="${R}" fill="${color}"/>`;
+      }
+      const large = frac > 0.5 ? 1 : 0;
+      const x0=CX+R*Math.cos(a0), y0=CY+R*Math.sin(a0);
+      const x1=CX+R*Math.cos(a1), y1=CY+R*Math.sin(a1);
+      return `<path d="M ${CX} ${CY} L ${x0.toFixed(2)} ${y0.toFixed(2)} A ${R} ${R} 0 ${large} 1 ${x1.toFixed(2)} ${y1.toFixed(2)} Z" fill="${color}"/>`;
+    }).join('');
+
+    pieArea.innerHTML = `<svg viewBox="0 0 200 200" style="width:200px; height:200px;">
+      ${paths}
+      <circle cx="${CX}" cy="${CY}" r="${IR}" fill="var(--card)"/>
+      <text x="${CX}" y="${CY-6}" text-anchor="middle" font-size="10" fill="var(--muted)">支出合計</text>
+      <text x="${CX}" y="${CY+12}" text-anchor="middle" font-size="15" font-weight="700" fill="var(--text)">${fmt(total)}</text>
+    </svg>`;
+
+    legend.innerHTML = slices.map((s, i) =>
+      `<div class="row">
+        <span class="dot" style="background:${PIE_COLORS[i % PIE_COLORS.length]}"></span>
+        <span class="name">${s.cat.icon} ${s.cat.name}</span>
+        <span class="val">${fmt(s.amount)}</span>
+        <span class="pct">${(s.amount/total*100).toFixed(1)}%</span>
+      </div>`
+    ).join('');
+  }
+
+  // ── 月別サマリー表（変更なし・直近6ヶ月） ──
   const months = [];
   for (let i=11; i>=0; i--) {
     let y=currentYear, m=currentMonth-i;
@@ -695,19 +746,6 @@ async function renderChart() {
       expense: txs.filter(t=>t.type==='expense').reduce((s,t)=>s+t.amount,0),
     };
   });
-  const maxVal = Math.max(...monthData.flatMap(d=>[d.income,d.expense]), 1);
-  const H = 130;
-  document.getElementById('barChart').innerHTML = monthData.map(d=>{
-    const ih = Math.round((d.income/maxVal)*H);
-    const eh = Math.round((d.expense/maxVal)*H);
-    return `<div class="bar-group">
-      <div class="bars">
-        <div class="bar income" style="height:${ih}px"></div>
-        <div class="bar expense" style="height:${eh}px"></div>
-      </div>
-      <div class="bar-label">${d.label}</div>
-    </div>`;
-  }).join('');
   document.getElementById('monthlyTableBody').innerHTML =
     [...monthData].reverse().slice(0,6).reverse().map(d=>{
       const bal = d.income-d.expense;
@@ -766,7 +804,7 @@ function setType(type) {
 }
 
 function openAddModal() {
-  document.getElementById('inputDate').value = new Date().toISOString().slice(0,10);
+  document.getElementById('inputDate').value = todayStrJST();
   document.getElementById('inputAmount').value = '';
   document.getElementById('inputMemo').value = '';
   setType('expense');
